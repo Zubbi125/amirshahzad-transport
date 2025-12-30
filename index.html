@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Amir Shahzad Transport Log</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap');
+        body { font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+        .animate-in { animation: fadeIn 0.3s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        
+        /* Loading Overlay */
+        #loading-overlay {
+            position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            background: #1e3a8a; display: flex; align-items: center;
+            justify-content: center; z-index: 9999; transition: opacity 0.5s;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+
+    <!-- Splash Screen -->
+    <div id="loading-overlay">
+        <div class="text-center">
+            <div class="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-white mx-auto mb-4"></div>
+            <h1 class="text-white font-black uppercase tracking-widest text-xs">Amir Transport Log</h1>
+        </div>
+    </div>
+
+    <div id="root"></div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+
+        // --- FIREBASE CONFIGURATION ---
+        // This handles both the editor environment and your personal GitHub/Local environment
+        let firebaseConfig;
+        try {
+            firebaseConfig = JSON.parse(__firebase_config);
+        } catch (e) {
+            // FALLBACK: If you are running this as a plain .html file, 
+            // you should paste your Firebase Config object here:
+            firebaseConfig = {
+                apiKey: "", 
+                authDomain: "",
+                projectId: "",
+                storageBucket: "",
+                messagingSenderId: "",
+                appId: ""
+            };
+        }
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'transport-log-amir-001';
+
+        // Hide splash screen once script loads
+        window.addEventListener('load', () => {
+            setTimeout(() => {
+                const overlay = document.getElementById('loading-overlay');
+                if(overlay) overlay.style.opacity = '0';
+                setTimeout(() => overlay?.remove(), 500);
+            }, 1000);
+        });
+
+        const MASTER_VEHICLE_LIST = [
+            { no: 'JT-1210', type: 'Truck' }, { no: 'TKB-797', type: 'Truck' }, { no: 'JT-5091', type: 'Truck' },
+            { no: 'NAB-340', type: 'Truck' }, { no: 'TKJ-019', type: 'Truck' }, { no: 'JT-7601', type: 'Truck' },
+            { no: 'TKM-859', type: 'Truck' }, { no: 'TAE-525', type: 'Truck' }, { no: 'LS-8149', type: 'Truck' },
+            { no: 'JY-1107', type: 'Mazda' }, { no: 'JT-3781', type: 'Truck' }, { no: 'JX-5366', type: 'Mazda' },
+            { no: 'JZ-3423', type: 'Mazda' }, { no: 'KV-9743', type: 'Suzuki' }, { no: 'TAA-613', type: 'Truck' },
+            { no: 'JY-9755', type: 'Mazda' }, { no: 'JZ-5669', type: 'Mazda' }, { no: 'JZ-0198', type: 'Mazda' },
+            { no: 'JY-8975', type: 'Mazda' }, { no: 'JX-1009', type: 'Truck' }, { no: 'JT-5869', type: 'Truck' },
+            { no: 'JY-0740', type: 'Mazda' }, { no: 'JY-2672', type: 'Mazda' }, { no: 'JZ-5236', type: 'Mazda' },
+            { no: 'JY-1373', type: 'Mazda' }, { no: 'TKB-799', type: 'Truck' }, { no: 'JT-6692', type: 'Truck' },
+            { no: 'PX-3664', type: 'Mazda' }, { no: 'KU-7245', type: 'Suzuki' }, { no: 'JT-3589', type: 'Truck' },
+            { no: 'JX-5695', type: 'Mazda' }, { no: 'JZ-7789', type: 'Mazda' }, { no: 'TIS-105', type: 'Truck' },
+            { no: 'JZ-8732', type: 'Mazda' }, { no: 'TAH-814', type: 'Truck' }, { no: 'JZ-0247', type: 'Mazda' },
+            { no: 'TKE-114', type: 'Mazda' }, { no: 'JU-1124', type: 'Mazda' }, { no: 'JY-9716', type: 'Truck' },
+            { no: 'JX-0881', type: 'Mazda' }
+        ];
+
+        let state = {
+            user: null,
+            view: 'feed',
+            entries: [],
+            isSyncing: false,
+            searchTerm: '',
+            isCustomVehicle: false,
+            authError: null
+        };
+
+        function setState(newState) {
+            state = { ...state, ...newState };
+            render();
+        }
+
+        onAuthStateChanged(auth, (user) => {
+            setState({ user, authError: null });
+            if (user) subscribeToEntries();
+        });
+
+        async function login() {
+            const provider = new GoogleAuthProvider();
+            try {
+                await signInWithPopup(auth, provider);
+            } catch (e) {
+                console.error("Login Error:", e);
+                if (e.code === 'auth/unauthorized-domain') {
+                    setState({ authError: `DOMAIN UNAUTHORIZED: Go to Firebase Console > Auth > Settings > Authorized Domains and add "${window.location.hostname}"` });
+                } else {
+                    setState({ authError: "Login failed. Check your Firebase config." });
+                }
+            }
+        }
+
+        async function guestLogin() {
+            try {
+                await signInAnonymously(auth);
+            } catch (e) {
+                setState({ authError: "Anonymous login failed. Enable it in Firebase Console." });
+            }
+        }
+
+        function subscribeToEntries() {
+            if (!auth.currentUser) return;
+            // Fetch from path: /artifacts/{appId}/public/data/transport_entries
+            const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'transport_entries'));
+            onSnapshot(q, (snapshot) => {
+                const entries = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+                    .sort((a, b) => b.timestamp - a.timestamp);
+                setState({ entries, isSyncing: false });
+            }, (err) => console.error("Firestore Error:", err));
+        }
+
+        function render() {
+            const root = document.getElementById('root');
+            if (!state.user) {
+                root.innerHTML = renderLogin();
+            } else {
+                root.innerHTML = `
+                    <div class="min-h-screen flex flex-col pb-32">
+                        ${renderHeader()}
+                        <main class="flex-grow p-4 max-w-4xl mx-auto w-full">
+                            ${state.view === 'feed' ? renderFeed() : state.view === 'add' ? renderAddForm() : renderSummary()}
+                        </main>
+                        ${renderNav()}
+                    </div>
+                `;
+            }
+            lucide.createIcons();
+        }
+
+        function renderLogin() {
+            return `
+                <div class="h-screen bg-blue-900 flex items-center justify-center p-6">
+                    <div class="bg-white w-full max-w-md rounded-[2.5rem] p-10 text-center space-y-8 shadow-2xl animate-in">
+                        <div class="w-20 h-20 bg-blue-50 rounded-3xl flex items-center justify-center mx-auto shadow-inner">
+                            <i data-lucide="truck" class="text-blue-700 w-10 h-10"></i>
+                        </div>
+                        <div>
+                            <h1 class="text-3xl font-black uppercase tracking-tighter text-slate-900">Amir Transport</h1>
+                            <p class="text-slate-400 text-sm font-medium mt-2">Logistics Management System</p>
+                        </div>
+                        
+                        ${state.authError ? `<div class="bg-red-50 text-red-600 text-[11px] p-4 rounded-2xl font-bold border border-red-100 leading-relaxed">${state.authError}</div>` : ''}
+
+                        <div class="space-y-3">
+                            <button onclick="window.appLogin()" class="w-full bg-slate-900 text-white py-5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-slate-800 transition-all active:scale-95 shadow-xl shadow-slate-200">
+                                <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" class="w-5 h-5 bg-white rounded-full p-0.5">
+                                Sign in with Google
+                            </button>
+                            
+                            <button onclick="window.appGuestLogin()" class="w-full py-4 text-xs font-black text-slate-400 uppercase tracking-widest hover:text-blue-700 transition-colors">
+                                Use Guest Mode
+                            </button>
+                        </div>
+
+                        <p class="text-[10px] text-slate-300 font-bold uppercase tracking-tighter">Powered by Cloud Sync v2.0</p>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderHeader() {
+            return `
+                <header class="bg-white border-b border-slate-100 p-5 sticky top-0 z-50 flex justify-between items-center">
+                    <div class="flex items-center gap-3">
+                        <div class="w-8 h-8 bg-blue-900 rounded-lg flex items-center justify-center">
+                            <i data-lucide="activity" class="text-white w-4 h-4"></i>
+                        </div>
+                        <h1 class="font-black uppercase text-sm tracking-tight text-slate-900">Transport <span class="text-blue-700">Live</span></h1>
+                    </div>
+                    <button onclick="window.appLogout()" class="text-slate-400 hover:text-red-500 transition-colors">
+                        <i data-lucide="power" class="w-5 h-5"></i>
+                    </button>
+                </header>
+            `;
+        }
+
+        function renderNav() {
+            return `
+                <nav class="fixed bottom-8 left-1/2 -translate-x-1/2 bg-slate-900/95 backdrop-blur shadow-2xl rounded-[2rem] p-2.5 flex items-center gap-2 z-50 safe-bottom border border-white/10">
+                    <button onclick="window.setView('feed')" class="px-7 py-4 rounded-[1.5rem] transition-all ${state.view === 'feed' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}">
+                        <i data-lucide="layout-grid" class="w-5 h-5"></i>
+                    </button>
+                    <button onclick="window.setView('add')" class="w-14 h-14 bg-white text-blue-900 rounded-full flex items-center justify-center shadow-xl hover:scale-110 active:scale-90 transition-all">
+                        <i data-lucide="plus" class="w-8 h-8"></i>
+                    </button>
+                    <button onclick="window.setView('summary')" class="px-7 py-4 rounded-[1.5rem] transition-all ${state.view === 'summary' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}">
+                        <i data-lucide="bar-chart-big" class="w-5 h-5"></i>
+                    </button>
+                </nav>
+            `;
+        }
+
+        function renderFeed() {
+            const filtered = state.entries.filter(e => JSON.stringify(e).toLowerCase().includes(state.searchTerm.toLowerCase()));
+            return `
+                <div class="space-y-5 animate-in">
+                    <div class="relative group">
+                        <i data-lucide="search" class="absolute left-5 top-1/2 -translate-y-1/2 text-slate-300 w-5 h-5 group-focus-within:text-blue-600 transition-colors"></i>
+                        <input type="text" placeholder="Search by vehicle or GP..." class="w-full pl-12 pr-6 py-5 bg-white border-none rounded-3xl shadow-sm ring-1 ring-slate-100 focus:ring-2 focus:ring-blue-500 outline-none transition-all font-medium text-slate-600" oninput="window.setSearch(this.value)" value="${state.searchTerm}">
+                    </div>
+                    
+                    ${filtered.length === 0 ? `
+                        <div class="py-24 text-center space-y-4">
+                            <i data-lucide="box" class="w-12 h-12 text-slate-200 mx-auto"></i>
+                            <p class="text-slate-300 font-black uppercase text-xs tracking-widest">No Records Found</p>
+                        </div>
+                    ` : 
+                    filtered.map(entry => `
+                        <div class="bg-white p-6 rounded-[2.5rem] shadow-sm ring-1 ring-slate-100 hover:ring-blue-200 transition-all">
+                            <div class="flex justify-between items-start mb-5">
+                                <div class="space-y-1">
+                                    <div class="flex items-center gap-2">
+                                        <span class="text-[9px] font-black bg-blue-100 text-blue-800 px-2.5 py-1 rounded-full uppercase tracking-tight">${entry.vehicleType}</span>
+                                        <span class="text-[9px] font-black text-slate-300 uppercase tracking-widest">${entry.date}</span>
+                                    </div>
+                                    <h3 class="font-black text-slate-900 text-xl uppercase tracking-tighter">${entry.vehicleNumber}</h3>
+                                    <p class="text-[11px] text-slate-400 font-bold uppercase">Gatepass ID: ${entry.gatepassId}</p>
+                                </div>
+                                <div class="bg-slate-50 px-5 py-4 rounded-3xl text-right">
+                                    <p class="text-3xl font-black text-blue-900 tracking-tighter leading-none">${entry.qty}</p>
+                                    <p class="text-[10px] font-black text-slate-400 uppercase mt-1 tracking-widest">${entry.mtr}</p>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-[1fr,auto,1fr] items-center gap-4 bg-slate-50/50 p-4 rounded-2xl">
+                                <div class="space-y-0.5">
+                                    <p class="text-[8px] font-black text-slate-300 uppercase">From</p>
+                                    <p class="text-xs font-black text-slate-700 truncate">${entry.fromLocation}</p>
+                                </div>
+                                <div class="w-8 h-8 bg-white rounded-full flex items-center justify-center shadow-sm">
+                                    <i data-lucide="chevron-right" class="w-4 h-4 text-blue-500"></i>
+                                </div>
+                                <div class="text-right space-y-0.5">
+                                    <p class="text-[8px] font-black text-slate-300 uppercase">To</p>
+                                    <p class="text-xs font-black text-slate-700 truncate">${entry.toLocation}</p>
+                                </div>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        }
+
+        function renderAddForm() {
+            return `
+                <div class="bg-white rounded-[3rem] shadow-2xl shadow-blue-900/5 overflow-hidden animate-in">
+                    <div class="bg-slate-900 p-8 text-white text-center">
+                        <h2 class="font-black uppercase tracking-widest text-sm">New Entry</h2>
+                        <p class="text-slate-500 text-[10px] mt-1 font-bold">ALL FIELDS ARE REQUIRED</p>
+                    </div>
+                    <form onsubmit="window.handleFormSubmit(event)" class="p-8 space-y-6">
+                        <div class="grid grid-cols-2 gap-4">
+                            <div class="space-y-1.5">
+                                <label class="text-[10px] font-black uppercase text-slate-400 ml-2">Loading Date</label>
+                                <input name="date" type="date" required class="w-full p-4 bg-slate-50 rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 border-none font-bold text-slate-700" value="${new Date().toISOString().split('T')[0]}">
+                            </div>
+                            <div class="space-y-1.5">
+                                <label class="text-[10px] font-black uppercase text-slate-400 ml-2">GP Number</label>
+                                <input name="gatepassId" type="text" required class="w-full p-4 bg-slate-50 rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 border-none font-bold" placeholder="0000">
+                            </div>
+                        </div>
+
+                        <div class="space-y-1.5">
+                            <label class="text-[10px] font-black uppercase text-slate-400 ml-2">Select Vehicle</label>
+                            <div class="relative">
+                                <select onchange="window.handleVehicleSelect(this.value)" class="w-full p-5 bg-slate-50 rounded-2xl font-black appearance-none border-none focus:ring-2 focus:ring-blue-500 text-slate-700">
+                                    <option value="">Choose Existing Vehicle...</option>
+                                    ${MASTER_VEHICLE_LIST.map(v => `<option value="${v.no}">${v.no} — ${v.type}</option>`).join('')}
+                                    <option value="CUSTOM">+ ADD NEW VEHICLE</option>
+                                </select>
+                                <i data-lucide="chevron-down" class="absolute right-5 top-1/2 -translate-y-1/2 text-slate-300 w-5 h-5 pointer-events-none"></i>
+                            </div>
+                        </div>
+
+                        <div id="custom-vehicle-fields" class="${state.isCustomVehicle ? '' : 'hidden'} p-6 bg-blue-50 rounded-[2rem] space-y-4 border border-blue-100 animate-in">
+                            <input name="customNumber" placeholder="Vehicle No (e.g. JT-0000)" class="w-full p-4 bg-white rounded-2xl uppercase font-black border-none focus:ring-2 focus:ring-blue-500 shadow-sm">
+                            <select name="customType" class="w-full p-4 bg-white rounded-2xl font-bold border-none shadow-sm">
+                                <option>Mazda</option><option>Truck</option><option>Suzuki</option><option>Other</option>
+                            </select>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-4">
+                            <input name="fromLocation" placeholder="Pickup point" required class="w-full p-4 bg-slate-50 rounded-2xl border-none focus:ring-2 focus:ring-blue-500 font-bold">
+                            <input name="toLocation" placeholder="Delivery point" required class="w-full p-4 bg-slate-50 rounded-2xl border-none focus:ring-2 focus:ring-blue-500 font-bold text-right">
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-4">
+                            <input name="qty" placeholder="Quantity" type="number" required class="w-full p-4 bg-slate-50 rounded-2xl border-none focus:ring-2 focus:ring-blue-500 font-black text-lg text-blue-900">
+                            <select name="mtr" class="w-full p-4 bg-slate-50 rounded-2xl font-black border-none text-slate-700">
+                                <option>Mtr</option><option>Kg</option><option>Nos</option><option>Tons</option>
+                            </select>
+                        </div>
+
+                        <button type="submit" class="w-full bg-blue-700 text-white font-black py-6 rounded-[2rem] shadow-2xl shadow-blue-500/30 hover:bg-blue-800 active:scale-95 transition-all uppercase tracking-widest text-sm mt-4">Submit to Cloud</button>
+                    </form>
+                </div>
+            `;
+        }
+
+        function renderSummary() {
+            return `
+                <div class="py-24 text-center space-y-4 animate-in">
+                    <div class="w-20 h-20 bg-blue-50 rounded-full flex items-center justify-center mx-auto">
+                        <i data-lucide="clock" class="w-10 h-10 text-blue-300"></i>
+                    </div>
+                    <p class="text-slate-300 font-black uppercase text-xs tracking-widest">Analytics Dashboard Coming Soon</p>
+                </div>
+            `;
+        }
+
+        // --- Window Globals ---
+        window.setView = (view) => setState({ view });
+        window.setSearch = (val) => setState({ searchTerm: val });
+        window.appLogin = login;
+        window.appGuestLogin = guestLogin;
+        window.appLogout = () => signOut(auth);
+        
+        window.handleVehicleSelect = (val) => {
+            setState({ isCustomVehicle: val === 'CUSTOM' });
+        };
+
+        window.handleFormSubmit = async (e) => {
+            e.preventDefault();
+            if (!state.user) return;
+
+            const fd = new FormData(e.target);
+            const data = Object.fromEntries(fd.entries());
+            
+            const selectedVehicle = e.target.querySelector('select').value;
+            const vehicleNumber = state.isCustomVehicle ? data.customNumber : selectedVehicle;
+            const vehicleType = state.isCustomVehicle ? data.customType : MASTER_VEHICLE_LIST.find(v => v.no === selectedVehicle)?.type;
+
+            if (!vehicleNumber || vehicleNumber === 'CUSTOM') { alert("Please select or enter a vehicle number"); return; }
+
+            setState({ isSyncing: true });
+            try {
+                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'transport_entries'), {
+                    ...data,
+                    vehicleNumber: vehicleNumber.toUpperCase(),
+                    vehicleType: vehicleType || 'Other',
+                    timestamp: Date.now(),
+                    userId: state.user.uid,
+                    userName: state.user.displayName || 'Guest'
+                });
+                setState({ view: 'feed', isCustomVehicle: false });
+            } catch (err) {
+                alert("Upload failed. Verify internet and Firebase settings.");
+            }
+        };
+
+        render();
+    </script>
+</body>
+</html>
